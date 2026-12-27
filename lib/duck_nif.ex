@@ -853,7 +853,8 @@ defmodule DuckNIF do
     [upper * @upper_base + lower | unwrap_hugeints(rest)]
   end
 
-  defp unwrap_hugeints([] = done), do: done
+  defp unwrap_hugeints([nil | rest]), do: [nil | unwrap_hugeints(rest)]
+  defp unwrap_hugeints([]), do: []
 
   @doc """
   Binds an UHUGEINT (128 bit unsigned integer) to the specified parameter index.
@@ -865,7 +866,7 @@ defmodule DuckNIF do
 
   See https://duckdb.org/docs/api/c/api#duckdb_bind_uhugeint
   """
-  @spec bind_hugeint(stmt, non_neg_integer, non_neg_integer) :: :ok
+  @spec bind_uhugeint(stmt, non_neg_integer, non_neg_integer) :: :ok
   def bind_uhugeint(stmt, idx, uhugeint) when uhugeint >= 0 do
     upper = div(uhugeint, @upper_base)
     lower = uhugeint - upper * @upper_base

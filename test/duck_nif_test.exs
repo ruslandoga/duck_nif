@@ -76,14 +76,24 @@ defmodule DuckNIFTest do
     end
   end
 
-  test "reading NULL mask" do
-    assert DuckNIF.open()
-           |> DuckNIF.connect()
-           |> DuckNIF.query(
-             "SELECT CASE WHEN i%2=0 THEN NULL ELSE i END res_col FROM range(10) t(i)"
-           )
-           |> DuckNIF.fetch_chunk()
-           |> DuckNIF.data_chunk_get_vector(0) == [nil, 1, nil, 3, nil, 5, nil, 7, nil, 9]
+  property "fetch_chunk preserves row order and NULLs across chunks" do
+    conn = DuckNIF.connect(DuckNIF.open())
+
+    # Exercise the edges of 64-bit validity masks and DuckDB's 2048-row vectors.
+    boundaries = member_of([0, 1, 63, 64, 65, 2047, 2048, 2049, 4096, 4097])
+
+    check all count <- one_of([boundaries, integer(0..5000)]),
+              period <- integer(1..100),
+              type <- member_of(~w(BIGINT HUGEINT UHUGEINT)) do
+      result =
+        DuckNIF.query(conn, """
+        SELECT CASE WHEN i % #{period} <> 0 THEN i::#{type} END AS value
+        FROM range(#{count}) t(i) ORDER BY i
+        """)
+
+      expected = for i <- 0..(count - 1)//1, do: if(rem(i, period) != 0, do: i)
+      assert Enum.flat_map(Help.fetch_chunks(result), & &1["value"]) === expected
+    end
   end
 
   test "reading string vector" do
@@ -250,6 +260,26 @@ defmodule DuckNIFTest do
       assert Help.fetch_chunks(DuckNIF.execute_prepared(stmt)) == [%{"answer" => [42]}]
     end
 
+    property "repeated parameter names share one binding", %{conn: conn} do
+      check all names <- list_of(member_of(~w(a b c)), min_length: 1, max_length: 16) do
+        stmt = DuckNIF.prepare(conn, "SELECT " <> Enum.map_join(names, ", ", &("$" <> &1)))
+        parameters = Enum.uniq(names)
+        assert DuckNIF.nparams(stmt) == length(parameters)
+
+        for {name, index} <- Enum.with_index(parameters, 1) do
+          assert DuckNIF.bind_parameter_index(stmt, name) == index
+          assert DuckNIF.parameter_name(stmt, index) == name
+          assert :ok = DuckNIF.bind_varchar(stmt, index, name)
+        end
+
+        chunk = DuckNIF.fetch_chunk(DuckNIF.execute_prepared(stmt))
+
+        for {name, column} <- Enum.with_index(names) do
+          assert DuckNIF.data_chunk_get_vector(chunk, column) == [name]
+        end
+      end
+    end
+
     property "all supported data types", %{conn: conn} do
       stmt =
         DuckNIF.prepare(
@@ -262,6 +292,8 @@ defmodule DuckNIFTest do
             $bool as bool,
             $text as text,
             $blob as blob,
+            typeof($text) as text_type,
+            typeof($blob) as blob_type,
             $i64 as i64,
             $i128 as i128,
             $u128 as u128,
@@ -292,19 +324,24 @@ defmodule DuckNIFTest do
         DuckNIF.bind_uint64(stmt, DuckNIF.bind_parameter_index(stmt, "u64"), u64)
         DuckNIF.bind_uhugeint(stmt, DuckNIF.bind_parameter_index(stmt, "u128"), uhugeint)
         DuckNIF.bind_double(stmt, DuckNIF.bind_parameter_index(stmt, "f64"), f64)
-        DuckNIF.bind_null(stmt, DuckNIF.bind_parameter_index(stmt, "null"))
         DuckNIF.bind_date(stmt, DuckNIF.bind_parameter_index(stmt, "date"), date)
         DuckNIF.bind_time(stmt, DuckNIF.bind_parameter_index(stmt, "time"), time)
         DuckNIF.bind_timestamp(stmt, DuckNIF.bind_parameter_index(stmt, "timestamp"), timestamp)
 
-        assert Help.fetch_chunks(DuckNIF.execute_prepared(stmt)) == [
+        null_index = DuckNIF.bind_parameter_index(stmt, "null")
+        assert :ok = DuckNIF.bind_int64(stmt, null_index, i64)
+        assert :ok = DuckNIF.bind_null(stmt, null_index)
+
+        assert Help.fetch_chunks(DuckNIF.execute_prepared(stmt)) === [
                  %{
                    "blob" => [blob],
+                   "blob_type" => ["BLOB"],
                    "bool" => [bool],
                    "f64" => [f64],
                    "i64" => [i64],
                    "null" => [nil],
                    "text" => [text],
+                   "text_type" => ["VARCHAR"],
                    "u64" => [u64],
                    "date" => [date],
                    "time" => [time],
