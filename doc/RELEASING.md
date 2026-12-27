@@ -1,4 +1,4 @@
-# Releasing DuxDB
+# Releasing DuckNIF
 
 This guide covers GitHub prereleases, native artifacts, checksums, and Hex
 publishing. Run release commands from a clean checkout of `master`.
@@ -11,8 +11,8 @@ A release has three related versions that must agree:
 - the Git tag, prefixed with `v`
 - the version in every precompiled artifact filename
 
-For example, `@version "0.1.0-rc.1"` must use the tag
-`v0.1.0-rc.1`.
+For example, `@version "0.1.0-rc.3"` must use the tag
+`v0.1.0-rc.3`.
 
 The release workflow builds these artifacts:
 
@@ -27,7 +27,7 @@ native AMD64 runners. The artifacts bundle DuckDB's shared library.
 
 ## Important rules
 
-1. Bump the DuxDB version whenever native NIF code or its Elixir interface
+1. Bump the DuckNIF version whenever native NIF code or its Elixir interface
    changes. Otherwise, users may download an older binary that does not match
    the current Elixir modules.
 2. Do not move or replace a published tag.
@@ -57,23 +57,35 @@ Update `@version` in `mix.exs`:
 For a release candidate, use a SemVer prerelease:
 
 ```elixir
-@version "0.1.0-rc.1"
+@version "0.1.0-rc.3"
 ```
 
-If upgrading DuckDB, update `DUCKDB_VERSION` in both GitHub workflows and
-update DuckDB-specific doctest expectations. Confirm the upstream DuckDB
-release contains the five library archives required by the build matrix.
+Reset `checksum.exs` to `%{}` when you change the DuckNIF version. The
+release workflow fills it after all five archives are available.
 
-Run the project checks against the intended DuckDB release:
+When upgrading DuckDB, update the version and all five SHA-256 checksums
+in [the download script](../.github/download-duckdb.sh). Both CI and the
+release workflow use that script.
+
+Run the project checks against the intended DuckDB release. This example
+uses Apple Silicon.
 
 ```sh
+export DUCK_NIF_LIB_DIR="$PWD/tmp/libduckdb"
+sh .github/download-duckdb.sh aarch64-apple-darwin
+mix deps.get --check-locked
+MIX_ENV=test mix clean
 mix format --check-formatted
-mix test
+docker compose up --wait minio
+mix test --include minio
+docker compose down
 git diff --check
 ```
 
-Commit, push, open a pull request, and merge it. Do not release from an
-unmerged branch.
+Check that CI runs three separate jobs for OTP 27, OTP 28, and the latest
+OTP release. Run the `precompile` workflow manually on the branch to
+build all five archives and run a query with each one. Manual runs skip
+the upload. Merge the changes into `master` before releasing.
 
 ## 2. Create the GitHub release
 
@@ -88,10 +100,10 @@ grep '@version' mix.exs
 For a prerelease:
 
 ```sh
-gh release create v0.1.0-rc.1 \
+gh release create v0.1.0-rc.3 \
   --target master \
   --prerelease \
-  --title "DuxDB v0.1.0-rc.1" \
+  --title "DuckNIF v0.1.0-rc.3" \
   --generate-notes
 ```
 
@@ -100,7 +112,7 @@ For a stable release:
 ```sh
 gh release create v0.1.0 \
   --target master \
-  --title "DuxDB v0.1.0" \
+  --title "DuckNIF v0.1.0" \
   --generate-notes
 ```
 
@@ -203,8 +215,8 @@ For a prerelease:
 ```sh
 cd "$(mktemp -d)"
 elixir -e '
-Mix.install([{:duxdb, "0.1.0-rc.1"}])
-IO.puts(DuxDB.library_version())
+Mix.install([{:duck_nif, "0.1.0-rc.3"}])
+IO.puts(DuckNIF.library_version())
 '
 ```
 
@@ -213,8 +225,8 @@ For a stable release:
 ```sh
 cd "$(mktemp -d)"
 elixir -e '
-Mix.install([{:duxdb, "~> 0.1.0"}])
-IO.puts(DuxDB.library_version())
+Mix.install([{:duck_nif, "~> 0.1.0"}])
+IO.puts(DuckNIF.library_version())
 '
 ```
 
@@ -223,8 +235,8 @@ Also test the development installation from `master`:
 ```sh
 cd "$(mktemp -d)"
 elixir -e '
-Mix.install([{:duxdb, github: "ruslandoga/duxdb"}])
-IO.puts(DuxDB.library_version())
+Mix.install([{:duck_nif, github: "ruslandoga/duck_nif"}])
+IO.puts(DuckNIF.library_version())
 '
 ```
 

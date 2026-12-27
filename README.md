@@ -1,13 +1,18 @@
-Experiments with DuckDB in Elixir.
+# DuckNIF
 
-> [!NOTE]
->
-> The current API tries to map 1-to-1 to DuckDB C API.
-> This is very verbose and low-level but it enables more idiomatic libraries to be built on top of this one without any performance or feature sacrifice.
-> 
-> For an example of a higher level library, please see [Ectuck.](https://github.com/ruslandoga/ectuck)
+DuckNIF gives Elixir programs low-level access to the DuckDB C API.
+For a higher-level library, see [Ectuck](https://github.com/ruslandoga/ectuck).
 
-Here's how it can be used on its own:
+## Requirements
+
+Use Elixir 1.20 or later with Erlang/OTP 27 or later. CI tests DuckDB 2.0.1
+on OTP 27, OTP 28, and the latest OTP release.
+
+Release builds target NIF API 2.18 on Apple Silicon and on 64-bit Linux
+(x86 or ARM, glibc or musl). Each archive includes DuckDB. If no matching
+archive is available, Mix builds from source.
+
+## Example
 
 ```elixir
 Mix.install([{:duck_nif, github: "ruslandoga/duck_nif"}])
@@ -56,4 +61,24 @@ read_chunks.(result)
 # ]
 ```
 
-For more examples, please see doctests and tests.
+See the [doctests](lib/duck_nif.ex) and [tests](test) for more examples.
+
+## Build and test from source
+
+Development and test builds use the C code in this checkout. Install a C
+compiler, Make, and the DuckDB headers and shared library. On macOS, the
+Makefile finds DuckDB installed with `brew install duckdb`.
+
+To use the same DuckDB build as CI, download the archive for your
+[target](.github/download-duckdb.sh). This example uses x86-64 Linux with glibc.
+
+```sh
+export DUCK_NIF_LIB_DIR="$PWD/tmp/libduckdb"
+sh .github/download-duckdb.sh x86_64-linux-gnu
+```
+
+Run `mix deps.get` and `mix test`. If you switch DuckDB installations,
+run `MIX_ENV=test mix clean` before testing again.
+
+To include the S3 tests, run `docker compose up --wait minio` before
+`mix test --include minio`. Run `docker compose down` when you finish.

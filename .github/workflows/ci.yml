@@ -1,0 +1,84 @@
+name: ci
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [master]
+  schedule:
+    - cron: "21 9 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: "test @ elixir:${{ matrix.elixir }} otp:${{ matrix.otp }}${{ matrix.checks && ' +lint +dialyzer' || '' }}"
+    runs-on: ubuntu-24.04
+
+    env:
+      MIX_ENV: test
+      DUCK_NIF_LIB_DIR: ${{ github.workspace }}/libduckdb
+
+    strategy:
+      matrix:
+        include:
+          - elixir: "1.20"
+            otp: "27"
+          - elixir: "1.20"
+            otp: "28"
+
+          # Run static checks on the latest Elixir and OTP.
+          - elixir: ">0"
+            otp: ">0"
+            checks: true
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: beam
+        uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      - name: Cache dependencies
+        uses: actions/cache@v6
+        with:
+          # Rebuild the DuckDB NIF and Elixir modules on every run.
+          path: deps
+          key: deps-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
+
+      - run: mix deps.get --only "$MIX_ENV"
+        if: ${{ !matrix.checks }}
+
+      - name: Check mix.lock
+        if: matrix.checks
+        run: |
+          mix deps.get --check-locked
+          mix deps.unlock --check-unused
+
+      - name: Download DuckDB
+        run: sh .github/download-duckdb.sh x86_64-linux-gnu
+
+      - run: mix compile --warnings-as-errors
+
+      - run: mix format --check-formatted
+        if: matrix.checks
+
+      - run: docker compose up --wait minio
+
+      - run: mix test --include minio
+        env:
+          AWS_ENDPOINT_URL_S3: http://127.0.0.1:9000
+
+      - name: Cache Dialyzer PLTs
+        if: matrix.checks
+        uses: actions/cache@v6
+        with:
+          path: plts
+          key: plts-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
+          restore-keys: plts-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-
+
+      - run: mix dialyzer --format github
+        if: matrix.checks
