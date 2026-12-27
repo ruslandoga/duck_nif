@@ -1,8 +1,8 @@
 defmodule DuckNIF.MixProject do
   use Mix.Project
 
-  @version "0.1.0-rc.2"
-  @github_url "https://github.com/ruslandoga/duxdb"
+  @version "0.1.0-rc.3"
+  @github_url "https://github.com/ruslandoga/duck_nif"
 
   def project do
     [
@@ -36,6 +36,8 @@ defmodule DuckNIF.MixProject do
       ],
       start_permanent: Mix.env() == :prod,
       deps: deps(),
+      name: "DuckNIF",
+      docs: [main: "DuckNIF", source_url: @github_url, source_ref: "v#{@version}"],
       test_coverage: [ignore_modules: [Help]],
       dialyzer: [
         plt_add_apps: [:ex_unit],
