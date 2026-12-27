@@ -55,11 +55,11 @@ defmodule DuckNIF.MixProject do
     [
       {:elixir_make, "~> 0.8", runtime: false},
       {:cc_precompiler, "~> 0.1.8 or ~> 0.2", runtime: false},
-      {:stream_data, "~> 1.1", only: [:dev, :test]},
+      {:stream_data, "~> 1.3", only: [:dev, :test]},
       {:ex_doc, "~> 0.34", only: :docs},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
-      {:req, "~> 0.6.3", only: [:dev, :test]},
-      {:req_s3, "~> 0.2.4", only: [:dev, :test]}
+      {:req, "~> 0.7.5", only: :test},
+      {:req_s3, "~> 0.2.5", only: :test}
     ]
   end
 end

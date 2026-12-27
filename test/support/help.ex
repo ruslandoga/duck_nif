@@ -1,5 +1,5 @@
 defmodule Help do
-  use ExUnitProperties
+  import ExUnitProperties, only: [gen: 2]
 
   def fetch_chunks(result) do
     case DuckNIF.fetch_chunk(result) do
@@ -23,13 +23,7 @@ defmodule Help do
     end
   end
 
-  def date do
-    gen all year <- StreamData.integer(0..9999),
-            month <- StreamData.integer(1..12),
-            day <- StreamData.integer(1..28) do
-      Date.new!(year, month, day)
-    end
-  end
+  def date, do: StreamData.date(Date.range(~D[0000-01-01], ~D[9999-12-31]))
 
   def naive_datetime do
     gen all date <- date(), time <- time() do
