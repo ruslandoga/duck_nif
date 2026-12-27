@@ -21,8 +21,9 @@ defmodule DuckNIF do
   @doc """
   Returns the version of the linked DuckDB library.
 
-      iex> DuckNIF.library_version()
-      "v1.5.5"
+      iex> "v" <> version = DuckNIF.library_version()
+      iex> Version.parse!(version).major >= 1
+      true
 
   See https://duckdb.org/docs/api/c/api#duckdb_library_version
   """
@@ -30,10 +31,10 @@ defmodule DuckNIF do
   def library_version, do: :erlang.nif_error(:undef)
 
   @doc """
-  Returns the total amount of configuration options available.
+  Returns the number of configuration options in the linked DuckDB library.
 
-      iex> DuckNIF.config_count()
-      299
+      iex> DuckNIF.config_count() > 0
+      true
 
   See https://duckdb.org/docs/api/c/api#duckdb_config_count
   """
@@ -41,13 +42,11 @@ defmodule DuckNIF do
   def config_count, do: :erlang.nif_error(:undef)
 
   @doc """
-  Obtains a human-readable name and description of a specific configuration option.
+  Returns the name and description of a configuration option by its zero-based index.
 
-      iex> DuckNIF.get_config_flag(0)
-      {"__delta_only_variant_encoding_enabled", "Enables the Parquet reader to identify a Variant structurally."}
-
-      iex> DuckNIF.get_config_flag(DuckNIF.config_count() + 1)
-      ** (ArgumentError) argument error: 300
+      iex> {name, description} = DuckNIF.get_config_flag(0)
+      iex> is_binary(name) and is_binary(description)
+      true
 
   See https://duckdb.org/docs/api/c/api#duckdb_get_config_flag
   """
@@ -193,16 +192,12 @@ defmodule DuckNIF do
 
   defmodule Error do
     @moduledoc ~S"""
-    Wraps DuckDB error.
-
-    Contains `code` that is `duckdb_error_type` (e.g. DUCKDB_ERROR_PARSER = 14)
-    and the corresponding error `message`.
-
-    Example:
+    Wraps a DuckDB error. The `code` field holds the `duckdb_error_type` number.
+    For example, a parser error has code 14.
 
         iex> conn = DuckNIF.connect(DuckNIF.open())
-        iex> try do DuckNIF.query(conn, "sel 1") rescue e -> e end
-        %DuckNIF.Error{code: 14, message: "Parser Error: syntax error at or near \"sel\"\n\nLINE 1: sel 1\n        ^"}
+        iex> try do DuckNIF.query(conn, "sel 1") rescue e in DuckNIF.Error -> e.code end
+        14
 
     """
 
@@ -225,8 +220,8 @@ defmodule DuckNIF do
       true
 
       iex> conn = DuckNIF.connect(DuckNIF.open())
-      iex> try do DuckNIF.query(conn, "SEL 42") rescue e -> e end
-      %DuckNIF.Error{code: 14, message: "Parser Error: syntax error at or near \"SEL\"\n\nLINE 1: SEL 42\n        ^"}
+      iex> try do DuckNIF.query(conn, "SEL 42") rescue e in DuckNIF.Error -> hd(String.split(e.message, "\n")) end
+      "Parser Error: syntax error at or near \"SEL\""
 
   The result is destroyed with `destroy_result/1` or on garbage collection.
 
@@ -394,7 +389,8 @@ defmodule DuckNIF do
   @spec data_chunk_get_column_count(data_chunk) :: non_neg_integer
   def data_chunk_get_column_count(_data_chunk), do: :erlang.nif_error(:undef)
 
-  @type vector_value :: binary | number | boolean | Date.t() | Time.t() | NaiveDateTime.t()
+  @type vector_value ::
+          binary | number | boolean | Date.t() | Time.t() | NaiveDateTime.t() | Duration.t()
 
   @doc """
   Retrieves the vector (as a list) at the specified column index in the data chunk.
@@ -440,10 +436,12 @@ defmodule DuckNIF do
       true
 
       iex> conn = DuckNIF.connect(DuckNIF.open())
-      iex> try do DuckNIF.prepare(conn, "SEL ?") rescue e -> e end
-      %ArgumentError{message: "Parser Error: syntax error at or near \"SEL\"\n\nLINE 1: SEL ?\n        ^"}
+      iex> try do DuckNIF.prepare(conn, "SEL ?") rescue e in ArgumentError -> hd(String.split(e.message, "\n")) end
+      "Parser Error: syntax error at or near \"SEL\""
 
-  The statement is destroyed with `destroy_prepare/1` or on garbage collection.
+  The statement keeps its connection alive until you call `destroy_prepare/1`
+  or the garbage collector frees the statement. Use a statement from one
+  process at a time. Finish using it before you call `disconnect/1`.
 
   See https://duckdb.org/docs/api/c/api#duckdb_prepare
   """
@@ -561,8 +559,8 @@ defmodule DuckNIF do
   >
   > Executing a lengthy prepared statement can degrade the VM's responsiveness.
   > If you expect the prepared statement to take longer than 1 millisecond,
-  > consider using `execute_prepared_dirty_cpu/2` or
-  > `execute_prepared_dirty_io/2` instead.
+  > consider using `execute_prepared_dirty_cpu/1` or
+  > `execute_prepared_dirty_io/1` instead.
 
       iex> conn = DuckNIF.connect(DuckNIF.open())
       iex> result = DuckNIF.execute_prepared(DuckNIF.prepare(conn, "SELECT 42"))

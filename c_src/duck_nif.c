@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 #include <erl_nif.h>
@@ -62,6 +63,7 @@ typedef struct
 typedef struct
 {
     duckdb_prepared_statement duck;
+    _Atomic(duck_nif_conn *) conn;
 } duck_nif_stmt;
 
 static void
@@ -120,14 +122,22 @@ data_chunk_destructor(ErlNifEnv *env, void *arg)
 }
 
 static void
+destroy_stmt(duck_nif_stmt *stmt)
+{
+    // Only one call may destroy the statement and release its connection.
+    duck_nif_conn *conn = atomic_exchange(&stmt->conn, NULL);
+    if (!conn)
+        return;
+
+    if (stmt->duck)
+        duckdb_destroy_prepare(&stmt->duck);
+    enif_release_resource(conn);
+}
+
+static void
 stmt_destructor(ErlNifEnv *env, void *arg)
 {
-    duckdb_prepared_statement stmt = ((duck_nif_stmt *)arg)->duck;
-    if (stmt)
-    {
-        duckdb_destroy_prepare(&stmt);
-        assert(stmt == NULL);
-    }
+    destroy_stmt(arg);
 }
 
 static int
@@ -214,12 +224,10 @@ duck_nif_create_config(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
     if (!config)
         return enif_raise_exception(env, am_system_limit);
 
-    // TODO config->duck = NULL;
+    config->duck = NULL;
     if (duckdb_create_config(&config->duck) == DuckDBError)
     {
         enif_release_resource(config);
-        duckdb_destroy_config(&config->duck);
-        assert(config->duck == NULL);
         return enif_raise_exception(env, am_system_limit);
     }
 
@@ -424,6 +432,25 @@ duck_nif_disconnect(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 }
 
 static ERL_NIF_TERM
+make_result(ErlNifEnv *env, duck_nif_result *result, duckdb_state state)
+{
+    ERL_NIF_TERM term;
+    if (state == DuckDBError)
+    {
+        ERL_NIF_TERM code = enif_make_int(env, (int)duckdb_result_error_type(&result->duck));
+        const char *error = duckdb_result_error(&result->duck);
+        term = enif_make_tuple2(env, code, make_binary(env, error, strlen(error)));
+    }
+    else
+    {
+        term = enif_make_resource(env, result);
+    }
+
+    enif_release_resource(result);
+    return term;
+}
+
+static ERL_NIF_TERM
 duck_nif_query(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
     duck_nif_conn *conn;
@@ -438,27 +465,9 @@ duck_nif_query(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
     if (!result)
         return enif_raise_exception(env, am_system_limit);
 
-    // TODO result->duck.internal_data = NULL;
-    if (duckdb_query(conn->duck, (const char *)query.data, &result->duck) == DuckDBError)
-    {
-        enif_release_resource(result);
-
-        int error_type = (int)duckdb_result_error_type(&result->duck);
-        ERL_NIF_TERM errc = enif_make_int(env, error_type);
-
-        const char *error = duckdb_result_error(&result->duck);
-        ERL_NIF_TERM errmsg = make_binary(env, error, strlen(error));
-
-        // TODO need it?
-        duckdb_destroy_result(&result->duck);
-        assert(result->duck.internal_data == NULL);
-
-        return enif_make_tuple2(env, errc, errmsg);
-    }
-
-    ERL_NIF_TERM result_resource = enif_make_resource(env, result);
-    enif_release_resource(result);
-    return result_resource;
+    result->duck = (duckdb_result){0};
+    duckdb_state state = duckdb_query(conn->duck, (const char *)query.data, &result->duck);
+    return make_result(env, result, state);
 }
 
 static ERL_NIF_TERM
@@ -550,7 +559,6 @@ duck_nif_fetch_chunk(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
     if (!chunk)
         return enif_raise_exception(env, am_system_limit);
 
-    // TODO chunk->duck = NULL;
     chunk->duck = duckdb_fetch_chunk(result->duck);
     if (!chunk->duck)
     {
@@ -816,6 +824,14 @@ duck_nif_data_chunk_get_vector(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv
 
     switch (type)
     {
+    case DUCKDB_TYPE_SQLNULL:
+    {
+        ERL_NIF_TERM values = enif_make_list(env, 0);
+        for (idx_t i = 0; i < chunk_size; i++)
+            values = enif_make_list_cell(env, am_nil, values);
+        return values;
+    }
+
     case DUCKDB_TYPE_BOOLEAN:
         return make_list_from_bool_vector(env, chunk_size, vector);
 
@@ -894,7 +910,10 @@ duck_nif_prepare_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
     if (!stmt)
         return enif_raise_exception(env, am_system_limit);
 
-    // TODO stmt->duck = NULL;
+    // DuckDB needs the connection for every execution, even after the caller drops it.
+    enif_keep_resource(conn);
+    stmt->conn = conn;
+    stmt->duck = NULL;
     if (duckdb_prepare(conn->duck, (const char *)query.data, &stmt->duck) == DuckDBError)
     {
         const char *errstr = duckdb_prepare_error(stmt->duck);
@@ -915,12 +934,7 @@ duck_nif_destroy_prepare(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
     if (!enif_get_resource(env, argv[0], stmt_t, (void **)&stmt))
         return make_badarg(env, argv[0]);
 
-    if (stmt->duck)
-    {
-        duckdb_destroy_prepare(&stmt->duck);
-        assert(stmt->duck == NULL);
-    }
-
+    destroy_stmt(stmt);
     return am_ok;
 }
 
@@ -1027,26 +1041,9 @@ duck_nif_execute_prepared(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
     if (!result)
         return enif_raise_exception(env, am_system_limit);
 
-    // TODO result->duck.internal_data = NULL;
-    if (duckdb_execute_prepared(stmt->duck, &result->duck) == DuckDBError)
-    {
-        int error_type = (int)duckdb_result_error_type(&result->duck);
-        ERL_NIF_TERM errc = enif_make_int(env, error_type);
-
-        const char *error = duckdb_result_error(&result->duck);
-        ERL_NIF_TERM errmsg = make_binary(env, error, strlen(error));
-
-        // TODO need it?
-        duckdb_destroy_result(&result->duck);
-        assert(result->duck.internal_data == NULL);
-        enif_release_resource(result);
-
-        return enif_make_tuple2(env, errc, errmsg);
-    }
-
-    ERL_NIF_TERM result_resource = enif_make_resource(env, result);
-    enif_release_resource(result);
-    return result_resource;
+    result->duck = (duckdb_result){0};
+    duckdb_state state = duckdb_execute_prepared(stmt->duck, &result->duck);
+    return make_result(env, result, state);
 }
 
 static ERL_NIF_TERM

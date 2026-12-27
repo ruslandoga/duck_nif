@@ -48,6 +48,34 @@ defmodule DuckNIFTest do
     end
   end
 
+  test "a prepared statement keeps its connection alive across garbage collection" do
+    stmt = DuckNIF.open() |> DuckNIF.connect() |> DuckNIF.prepare("SELECT ? AS answer")
+
+    for value <- 1..20 do
+      :erlang.garbage_collect()
+      assert :ok = DuckNIF.bind_int64(stmt, 1, value)
+      assert Help.fetch_chunks(DuckNIF.execute_prepared(stmt)) == [%{"answer" => [value]}]
+    end
+
+    assert :ok = DuckNIF.destroy_prepare(stmt)
+    assert :ok = DuckNIF.destroy_prepare(stmt)
+    assert_raise ArgumentError, fn -> DuckNIF.execute_prepared(stmt) end
+  end
+
+  test "an untyped NULL column returns one nil per row" do
+    conn = DuckNIF.connect(DuckNIF.open())
+    result = DuckNIF.query(conn, "SELECT NULL AS value FROM range(3)")
+    assert Help.fetch_chunks(result) == [%{"value" => [nil, nil, nil]}]
+  end
+
+  test "the first index past the last configuration option raises an error" do
+    index = DuckNIF.config_count()
+
+    assert_raise ArgumentError, "argument error: #{index}", fn ->
+      DuckNIF.get_config_flag(index)
+    end
+  end
+
   test "reading NULL mask" do
     assert DuckNIF.open()
            |> DuckNIF.connect()
@@ -210,6 +238,16 @@ defmodule DuckNIFTest do
   describe "bind and fetch" do
     setup do
       {:ok, conn: DuckNIF.connect(DuckNIF.open())}
+    end
+
+    test "a failed conversion leaves the statement ready for new bindings", %{conn: conn} do
+      stmt = DuckNIF.prepare(conn, "SELECT CAST(? AS INTEGER) AS answer")
+      DuckNIF.bind_varchar(stmt, 1, "invalid")
+      error = assert_raise DuckNIF.Error, fn -> DuckNIF.execute_prepared(stmt) end
+      assert error.message =~ "invalid"
+
+      DuckNIF.bind_int64(stmt, 1, 42)
+      assert Help.fetch_chunks(DuckNIF.execute_prepared(stmt)) == [%{"answer" => [42]}]
     end
 
     property "all supported data types", %{conn: conn} do
