@@ -1,10 +1,13 @@
+ifeq ($(strip $(MIX_APP_PATH)),)
+$(error MIX_APP_PATH is required. Run mix compile to build DuckNIF)
+endif
+
 KERNEL_NAME := $(shell uname -s)
-PRIV = $(MIX_APP_PATH)/priv
-BUILD = $(MIX_APP_PATH)/obj
-LIB = $(PRIV)/duck_nif.so
+PRIV := $(MIX_APP_PATH)/priv
+BUILD := $(MIX_APP_PATH)/obj
+LIB := $(PRIV)/duck_nif.so
 
-DUCK_NIF_LIB_DIR ?=
-
+# Run mix clean after changing the compiler or linker flags.
 CFLAGS = -I"$(ERTS_INCLUDE_DIR)" -fPIC -pedantic -Wall -Wextra -Werror \
 	-Wno-unused-parameter -Wno-strict-prototypes
 
@@ -24,16 +27,22 @@ else ifeq ($(KERNEL_NAME), Linux)
 	LDFLAGS += -shared -Wl,-rpath,'$$ORIGIN'
 	DUCKDB_SHARED_LIB = libduckdb.so
 else
-	$(error Unsupported operating system $(KERNEL_NAME))
+$(error Unsupported operating system $(KERNEL_NAME))
 endif
 
+ifneq ($(DUCK_NIF_LIB_DIR),)
+DUCK_NIF_CFLAGS ?= -I"$(DUCK_NIF_LIB_DIR)"
+DUCK_NIF_LDFLAGS ?= -L"$(DUCK_NIF_LIB_DIR)"
+else
 DUCK_NIF_CFLAGS ?= $(if $(DUCKDB_PREFIX),-I"$(DUCKDB_PREFIX)/include")
 DUCK_NIF_LDFLAGS ?= $(if $(DUCKDB_PREFIX),-L"$(DUCKDB_PREFIX)/lib")
-BUNDLED_DUCKDB_LIB = $(PRIV)/$(DUCKDB_SHARED_LIB)
+endif
 
+.PHONY: all clean
 all: $(LIB)
 
 ifneq ($(DUCK_NIF_LIB_DIR),)
+BUNDLED_DUCKDB_LIB := $(PRIV)/$(DUCKDB_SHARED_LIB)
 all: $(BUNDLED_DUCKDB_LIB)
 
 $(BUNDLED_DUCKDB_LIB): $(DUCK_NIF_LIB_DIR)/$(DUCKDB_SHARED_LIB) | $(PRIV)
@@ -48,15 +57,16 @@ $(LIB): $(BUILD)/duck_nif.o | $(PRIV)
 $(PRIV) $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/duck_nif.o: c_src/duck_nif.c | $(BUILD)
+$(BUILD)/duck_nif.o: c_src/duck_nif.c Makefile | $(BUILD)
 	@echo " CC $(notdir $@)"
-	$(CC) $(CFLAGS) $(DUCK_NIF_CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(DUCK_NIF_CFLAGS) -MMD -MP -c $< -o $@
+
+-include $(BUILD)/duck_nif.d
 
 clean:
 	$(RM) $(LIB) $(PRIV)/libduckdb.so $(PRIV)/libduckdb.dylib
 	$(RM) -r $(BUILD)
 
-.PHONY: all clean
-
-# Don't echo commands unless the caller exports "V=1"
-${V}.SILENT:
+ifndef V
+.SILENT:
+endif
